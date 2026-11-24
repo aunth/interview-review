@@ -10,7 +10,7 @@ Output folder: `~/Desktop/interview/interview_<company>/` containing `transcript
 
 ## Privacy (hard rules)
 - The recording contains other people's voices. Transcribe ONLY with the local script below. Never send audio or transcript to any cloud transcription service, web tool or connector.
-- Never delete or move the original recording. Delete only the temp wav the script reports (`WAV ...` line), and only after the analysis is done.
+- Never delete or move the original recording. Temporary 16 kHz WAV buffers are cleaned up automatically in memory/tempdir by `transcribe.py`.
 
 ## Step 1. Probe
 - `mdls -name kMDItemDurationSeconds -name kMDItemAudioChannelCount "<file>"`. No audio track (channel count null) -> tell the user the recording has no sound (macOS screen recording needs the microphone chosen in Options) and stop.
