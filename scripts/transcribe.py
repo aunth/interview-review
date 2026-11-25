@@ -3,7 +3,7 @@
 Usage: transcribe.py <recording> <out_transcript.md> [--model medium]
 Pipeline:
 1. Validate input & create output parent directory upfront (never fail after inference).
-2. Convert audio via macOS `afconvert` (or `ffmpeg` fallback) into a 16 kHz mono PCM buffer
+2. Convert audio via `ffmpeg` (or macOS `afconvert` fallback) into a 16 kHz mono PCM buffer
    inside a context-managed TemporaryDirectory (zero leaked temp `.wav` files on disk).
 3. Snap ~30 s chunk boundaries to the lowest-energy pause in [25s..30s] so words are not
    sliced mid-syllable.
@@ -55,9 +55,16 @@ FILLER_PATTERNS = (
 # Common Whisper subtitle hallucinations on silence / background noise
 HALLUCINATION_SUBSTRINGS = (
     "дякую за перегляд",
+    "дякуємо за перегляд",
+    "дякуємо за підтримку",
+    "дякую за підтримку",
+    "дякую за увагу",
     "субтитри зробив",
+    "субтитри підготував",
     "підписуйтесь на канал",
+    "продовження слід",
     "thank you for watching",
+    "thanks for watching",
     "subtitles by",
     "amara.org",
 )
@@ -71,14 +78,37 @@ def load_audio(path: str) -> tuple[np.ndarray, int]:
 
     with tempfile.TemporaryDirectory(prefix="irev_") as tmp:
         wav_path = os.path.join(tmp, "audio_16k.wav")
+        commands: list[list[str]] = []
+        if shutil.which("ffmpeg"):
+            commands.append([
+                "ffmpeg", "-nostdin", "-threads", "0", "-i", str(src_path),
+                "-vn", "-ac", "1", "-ar", str(TARGET_SR), "-f", "wav", wav_path,
+                "-y", "-loglevel", "error",
+            ])
         if shutil.which("afconvert"):
-            cmd = ["afconvert", "-f", "WAVE", "-d", f"LEI16@{TARGET_SR}", "-c", "1", str(src_path), wav_path]
-        elif shutil.which("ffmpeg"):
-            cmd = ["ffmpeg", "-nostdin", "-threads", "0", "-i", str(src_path), "-ac", "1", "-ar", str(TARGET_SR), "-f", "wav", wav_path, "-y", "-loglevel", "error"]
-        else:
-            raise RuntimeError("Neither 'afconvert' nor 'ffmpeg' is available to decode audio.")
+            commands.append([
+                "afconvert", "-f", "WAVE", "-d", f"LEI16@{TARGET_SR}",
+                "-c", "1", str(src_path), wav_path,
+            ])
+        if not commands:
+            raise RuntimeError("Neither 'ffmpeg' nor 'afconvert' is available to decode audio.")
 
-        subprocess.run(cmd, check=True)
+        last_err: Exception | None = None
+        for cmd in commands:
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+                last_err = None
+                break
+            except subprocess.CalledProcessError as exc:
+                last_err = exc
+
+        if last_err is not None:
+            stderr_msg = getattr(last_err, "stderr", "") or str(last_err)
+            raise RuntimeError(
+                f"Failed to decode audio track from '{src_path.name}'. "
+                f"Verify the recording contains an audio stream. Decoder error: {stderr_msg.strip()}"
+            ) from last_err
+
         with wave.open(wav_path, "rb") as w:
             sr = w.getframerate()
             pcm = w.readframes(w.getnframes())
@@ -201,12 +231,12 @@ def main() -> int:
             f.write(f"[{int(ts // 60):02d}:{int(ts % 60):02d}] ({lang}) {txt}\n")
 
     full_text = " ".join(x[3] for x in lines).lower()
-    word_count = len(re.findall(r"\w+", full_text))
+    word_count = len(re.findall(r"\w+(?:['’ʼ-]\w+)*", full_text))
     speaking_dur_min = max(0.1, sum(max(0.0, x[1] - x[0]) for x in lines) / 60.0)
     wpm = round(word_count / speaking_dur_min)
 
     fillers = {
-        k: len(re.findall(rf"(?<!\w){re.escape(k)}(?!\w)", full_text))
+        k: len(re.findall(rf"(?<![\w'’ʼ]){re.escape(k)}(?![\w'’ʼ])", full_text))
         for k in FILLER_PATTERNS
     }
     gaps = [

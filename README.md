@@ -6,7 +6,7 @@ A local-first Claude Code skill that transcribes job interview screen/audio reco
 
 ## Key Features
 
-- **100% Local & Private Transcription**: Uses macOS `afconvert` (or `ffmpeg`) + `faster-whisper` (`int8` on CPU). No audio or transcript ever leaves the machine.
+- **100% Local & Private Transcription**: Uses `ffmpeg` (or macOS `afconvert` fallback) + `faster-whisper` (`int8` on CPU). No audio or transcript ever leaves the machine.
 - **Bilingual Per-Chunk Language Routing (`uk` / `en`)**: Interviews frequently switch between Ukrainian (HR/intro) and English (technical Q&A). The transcriber snaps ~30-second boundaries to natural low-energy pauses and detects `uk` vs `en` per chunk, running dual-decode comparison on ambiguous accented segments.
 - **Automatic Gain Normalization & Hallucination Filtering**: Normalizes quiet macOS screen-recording microphone tracks (`99.9th` percentile peak scaling) and filters out Whisper silence hallucinations.
 - **Structured Output Artifacts** (`~/Desktop/interview/interview_<company>/`):
