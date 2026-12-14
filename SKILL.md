@@ -1,6 +1,6 @@
 ---
 name: interview-review
-description: Analyse a screen/audio recording of a job interview or screening call. Transcribes it locally (Whisper, nothing is uploaded), then produces an overview, a Q&A review with factual-error checks, a list of weak questions with reference answers, delivery stats and a priority list of what to improve. Use when the user gives a recording path (.mov, .mp4, .m4a, .wav) of an interview, or says "розбери співбесіду", "analyse my interview", "що мені покращити після інтерв'ю", "давай по питаннях".
+description: Analyse a screen/audio recording of a job interview or screening call. Transcribes it locally (Whisper, nothing is uploaded), then produces an overview, a Q&A review with factual-error checks, a list of weak questions with reference answers, delivery stats and a priority list of what to improve. Use when the user gives a recording path (.mov, .mp4, .m4a, .wav, .mkv, .webm, .mp3) of an interview, or says "розбери співбесіду", "analyse my interview", "що мені покращити після інтерв'ю", "давай по питаннях".
 ---
 
 # Interview review
@@ -10,29 +10,33 @@ Output folder: `~/Desktop/interview/interview_<company>/` containing `transcript
 
 ## Privacy (hard rules)
 - The recording contains other people's voices. Transcribe ONLY with the local script below. Never send audio or transcript to any cloud transcription service, web tool or connector.
-- Never delete or move the original recording. Temporary 16 kHz WAV buffers are cleaned up automatically in memory/tempdir by `transcribe.py`.
+- Never delete or move the original recording. Temporary 16 kHz WAV buffers are cleaned up automatically inside a context-managed `TemporaryDirectory` by `transcribe.py`.
 
 ## Step 1. Probe & Resolve Output Folder
 - Company/role: take from the user's message; otherwise ask once. If they do not know, use `unknown_company`. Folder name: lowercase, ASCII, underscores (`interview_acme`).
+- **Do NOT run `mkdir -p` for the output folder manually in Step 1.** `transcribe.py` creates `<out>` only after validating that the recording contains a decodable audio stream (preventing orphaned empty folders on broken/video-only recordings).
 - **Idempotency check:** If `~/Desktop/interview/interview_<company>/transcript.md` already exists and is non-empty:
   - If the user is re-analysing or asking for drill mode on this interview, reuse the existing `transcript.md` and skip Step 2.
-  - Only create a numeric-suffixed folder (`interview_acme_2`) if the user provides a *different* recording for the same company.
-- **Audio probe (only when transcribing a new recording):**
-  Run `mdls -name kMDItemDurationSeconds -name kMDItemAudioChannelCount "<file>"`.
-  - If `kMDItemDurationSeconds` is valid (not `(null)`) AND `kMDItemAudioChannelCount` is `(null)` or `0`, tell the user the recording has no audio track (macOS screen recording requires selecting a microphone in Options) and stop.
-  - If BOTH `kMDItemDurationSeconds` and `kMDItemAudioChannelCount` are `(null)`, the file is merely unindexed by Spotlight (e.g. external drive, `/tmp`, or newly created). Verify audio presence via `ffprobe -v error -select_streams a -show_entries stream=channels -of csv=p=0 "<file>"` or `afinfo "<file>"` before proceeding.
+  - Only use a numeric-suffixed folder (`interview_acme_2`) if the user provides a *different* recording for the same company.
+- **Audio stream probe (only when transcribing a new recording):**
+  - Prefer `ffprobe -v error -select_streams a -show_entries stream=channels -of csv=p=0 "<file>"` when `ffprobe` is installed (works regardless of macOS Spotlight indexing and detects multi-track recordings).
+  - Fallback when `ffprobe` is unavailable: `mdls -name kMDItemDurationSeconds -name kMDItemAudioChannelCount "<file>"` (if both return `(null)` on an unindexed volume, check `afinfo "<file>"`).
+  - If **no audio stream** is present, stop immediately without creating `<out>` and tell the user the recording is video-only (on macOS `Cmd+Shift+5 -> Options`, a Microphone or virtual loopback device must be selected before recording).
 
 ## Step 2. Transcribe (local)
+Execute `scripts/run.sh` relative to the directory containing this `SKILL.md` (`<skill_dir>`):
 ```bash
-~/.claude/skills/interview-review/scripts/run.sh "<recording>" "<out>/transcript.md"
+"<skill_dir>/scripts/run.sh" "<recording>" "<out>/transcript.md"
 ```
-- Run with `run_in_background: true`. It takes roughly half of the recording duration (35 min call ~ 17 min). First run also creates `.venv` and downloads the Whisper model, so allow extra time. Do not poll in a loop; wait for the background task completion notification.
-- The script picks language per ~30 s pause-aligned chunk (`uk` or `en`), normalises quiet audio, and prints telemetry to `stdout`: `DURATION_MIN`, `WORD_COUNT`, `SPEAKING_WPM`, `CHUNK_LANGS`, `RAW_PEAK`, `QUIET_MINUTES`, `FILLERS`, `LONG_GAPS>15s`, `TRANSCRIPT`. Keep those lines for `overview.md`.
+- Run in the background (do not poll in a loop; wait for the background task completion notification).
+- By default (`--model medium --device auto`), the script uses Apple Silicon Metal (`mps/float16`, ~4–7 min for a 35 min call), NVIDIA `cuda`, or P-core-pinned `cpu/int8` (~12–17 min) with automatic fallback. First run also provisions `.venv` atomically and downloads the Whisper weights.
+- Multi-track recordings (e.g. separate system-audio and microphone streams) are automatically mixed via `ffmpeg amix`; silent chunks are skipped via Silero VAD without skewing language ratios.
+- Keep the telemetry lines printed to `stdout` (`DEVICE`, `DURATION_MIN`, `WORD_COUNT`, `SPEAKING_WPM`, `CHUNK_LANGS`, `RAW_PEAK`, `QUIET_MINUTES`, `FILLERS`, `LONG_GAPS>15s`, `TRANSCRIPT`) for `overview.md`.
 - If it fails, show the exact stderr error. Never fall back to a cloud tool.
 
 ## Step 3. Read the whole transcript
 - Whisper errors are expected: names, numbers, company names and technical terms (e.g. "post grass" = Postgres, "read is" = Redis, "fxscript" = TypeScript). Ukrainian chunks have higher WER than English. Quote only clear lines; mark garbled spots `(перевірити на записі)`. Never base a harsh critique on a single garbled line.
-- Speakers are not separated (single mixed track). Infer speaker roles from context: the interviewer asks questions and pitches the company/vacancy; the candidate answers questions about their background and stack.
+- Speakers are mixed into a mono track. Infer speaker roles from context: the interviewer asks questions and pitches the company/vacancy; the candidate answers questions about their background and stack.
 - Split the call into timestamped blocks: small talk / HR screening / technical Q&A / company and vacancy pitch / candidate's questions / wrap-up.
 
 ## Step 4. Analyse
@@ -42,15 +46,15 @@ Output folder: `~/Desktop/interview/interview_<company>/` containing `transcript
 4. **Commitments to verify.** Numbers and terms the candidate accepted: salary (gross vs net, tax coverage), working hours and time zone overlap, start date, paid/unpaid notice or bench terms, contract type. Flag anything agreed to without clarification.
 5. **Delivery.**
    - **Telemetry attribution caveat:** `SPEAKING_WPM`, `WORD_COUNT`, and `FILLERS` printed by `transcribe.py` cover the entire recording (interviewer + candidate combined). Inspect the candidate's turns in `transcript.md` before attributing filler counts or speaking pace to the candidate.
-   - List long pauses during candidate answers (with timestamps), restarts, answer structure (whether it includes a concrete project example and outcome), recurring English grammar mistakes (3–5 patterns with corrected versions), and recording issues (`RAW_PEAK < 0.05` quiet mic, video/audio freezes).
+   - List long pauses during candidate answers (with exact pause-start timestamps), restarts, answer structure (whether it includes a concrete project example and outcome), recurring English grammar mistakes (3–5 patterns with corrected versions), and recording issues (`RAW_PEAK < 0.05` quiet mic, video/audio freezes).
 6. **Strengths.** Specific answers, architectural examples, or communication habits that worked well and should be repeated.
 7. **Level estimate.** Only if there are at least 4 technical questions. Provide a band (`junior` / `junior+` / `middle-` / `middle` / `middle+` / `senior`) backed by call evidence and explicit caveats (small sample size, topics missed, verbal articulation vs production code). If fewer than 4 technical questions were asked, state that the technical sample is too small to estimate a level. Do not infer depth from a stack list or CV; judge only what was demonstrated in the call.
 
 ## Step 5. Write the files (Both files are mandatory)
-You MUST write both `overview.md` and `weak_questions.md` using the structure below. Do not skip `overview.md`.
+You MUST write both `overview.md` and `weak_questions.md` using the structure below. Do not skip either file.
 
 ### `overview.md` required sections:
-1. `# Огляд співбесіди: <Company> (<YYYY-MM-DD>)` — Role, Duration, Format (HR / Technical), Language mix (`uk`/`en` chunk ratio).
+1. `# Огляд співбесіди: <Company> (<YYYY-MM-DD>)` — Role, Duration, Format (HR / Technical), Active speech language mix (`uk`/`en` chunk ratio).
 2. `## Вердикт (5 рядків)` — High-level assessment of pass likelihood and positioning.
 3. `## Що пройшло добре` — Bulleted strengths with timestamps.
 4. `## Топ-5 пріоритетів для покращення` — Ordered by impact.
@@ -60,7 +64,7 @@ You MUST write both `overview.md` and `weak_questions.md` using the structure be
 8. `## Оцінка рівня (Level Estimate)` — Band + evidence + caveats (or note if `< 4` technical questions).
 
 ### `weak_questions.md` required sections (for EVERY `weak` or `ok-but-risky` question):
-Each item MUST contain all 5 blocks:
+If no questions were `weak` or `ok-but-risky`, still create `weak_questions.md` stating that no technical errors/weak answers were found and listing 1–2 deep-dive follow-up questions for preparation. Otherwise, each item MUST contain all 5 blocks:
 1. `## <N>. <Question topic> (<MM:SS>)`
 2. `**Що було сказано:**` Quote/summary of the candidate's actual answer.
 3. `**Проблеми:**` Bulleted breakdown labeled with *Фактична помилка*, *Неточність*, or *Неповнота*.
